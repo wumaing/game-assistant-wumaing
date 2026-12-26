@@ -2876,7 +2876,35 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # 脚本：参数表单
     # ------------------------------------------------------------------
+    def _form_signature(self, step: dict) -> tuple:
+        """决定右侧表单「长什么样」的因子：类型 + 会增删字段的子模式 + 分支条数。
+
+        签名相同 → 控件集合完全一致，可以原地灌值（_fill_step_form）不销毁重建；
+        签名不同才走重建（P1-5A）。
+        """
+        kind = step.get("type")
+        if kind == "find_color":
+            return (kind, step.get("mode", "ratio"))
+        if kind == "click":
+            return (kind, step.get("target", "last_match"))
+        if kind == "wait":
+            return (kind, step.get("mode", "fixed"))
+        if kind == "branch":
+            cases = [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+            return (kind, max(1, len(cases)))      # _form_branch_cases 至少渲染一行
+        return (kind,)
+
     def _render_step_form(self):
+        steps = self.script.get("steps", [])
+        valid = 0 <= self.selected_step < len(steps)
+        sig = self._form_signature(steps[self.selected_step]) if valid else ("_empty",)
+        if sig == getattr(self, "_form_sig", None):
+            # 结构没变（同类型、同子模式）：只把值灌进现有控件，不销毁重建（P1-5A）
+            if valid:
+                self._fill_step_form(steps[self.selected_step])
+            self._canvas_sync()
+            return
+        self._form_sig = None
         for child in list(self.step_form.winfo_children()):
             child.destroy()
         self.form_widgets = {}
@@ -2887,11 +2915,15 @@ class App(ctk.CTk):
         self.branch_rows = []
         self._branch_model_dirty = False
         self.jump_hint = None
+        self._form_header = None
+        self.template_menu = None
+        self._refresh_template_preview = None
+        self._refresh_roi_label = None
 
-        steps = self.script.get("steps", [])
-        if not (0 <= self.selected_step < len(steps)):
+        if not valid:
             ctk.CTkLabel(self.step_form, text="左边选一个步骤，这里显示它的参数",
                          font=f(12), text_color=DIM).pack(pady=40)
+            self._form_sig = sig
             self._canvas_sync()
             return
 
@@ -2900,9 +2932,11 @@ class App(ctk.CTk):
         self._form_roi = list(step.get("roi") or []) or None
         self._form_templates = list(step.get("templates") or [])
 
-        ctk.CTkLabel(self.step_form,
-                     text=f"第 {self.selected_step + 1} 步 · {script_module.STEP_TYPES.get(kind, kind)}",
-                     font=f(14, "bold"), text_color=TEXT, anchor="w").pack(fill="x", padx=6, pady=(4, 8))
+        self._form_header = ctk.CTkLabel(
+            self.step_form,
+            text=f"第 {self.selected_step + 1} 步 · {script_module.STEP_TYPES.get(kind, kind)}",
+            font=f(14, "bold"), text_color=TEXT, anchor="w")
+        self._form_header.pack(fill="x", padx=6, pady=(4, 8))
 
         if kind == "find_pic":
             self._form_template_picker(step)
@@ -3025,6 +3059,131 @@ class App(ctk.CTk):
 
         # 表单建好后，把这一步的框/点画到画面上（v1.6 P0-3）
         self._canvas_sync()
+        self._form_sig = sig
+
+    def _current_form_step(self):
+        """当前选中的步骤 dict（表单控件被复用后，回调里不能再依赖创建时捕获的旧 step）。"""
+        steps = self.script.get("steps", [])
+        if 0 <= self.selected_step < len(steps):
+            return steps[self.selected_step]
+        return None
+
+    def _template_names(self) -> list:
+        """templates/ 下全部 .png 文件名（排序）。模板下拉 / 分支行 / 回填共用同一份口径。"""
+        folder = os.path.join(cfg_module.BASE_DIR, "templates")
+        return (sorted(n for n in os.listdir(folder) if n.lower().endswith(".png"))
+                if os.path.isdir(folder) else [])
+
+    def _form_set_entry(self, key: str, value):
+        entry = self.form_widgets.get(key)
+        if entry is not None:
+            self._set_entry(entry, str(value))
+
+    def _form_show_option(self, key: str, value):
+        """option 字段按「值」回显：form_maps 存的是 显示→值，这里反查回显示文本。"""
+        menu = self.form_widgets.get(key)
+        reverse = self.form_maps.get(key)
+        if menu is None or not reverse:
+            return
+        forward = {v: k for k, v in reverse.items()}
+        menu.set(forward.get(value, next(iter(forward.values()))))
+
+    def _fill_branch_rows(self, step: dict):
+        """分支行复用：只改每行的下拉/步号。行数已由 _form_signature 保证相等。"""
+        cases = [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+        if not cases:
+            return
+        names = self._template_names()
+        for row, case in zip(self.branch_rows, cases):
+            tpls = [t for t in (case.get("templates") or []) if t]
+            current = os.path.basename(tpls[0]) if tpls else "未选模板"
+            row["menu"].set(current if current in names else "未选模板")
+            self._set_entry(row["goto"], str(int(case.get("goto", 1) or 1)))
+
+    def _fill_step_form(self, step: dict):
+        """结构没变（同类型 / 同子模式）：把这一步的值灌进现有控件，不销毁重建（P1-5A）。
+
+        每个字段的缺省值与 _render_step_form 建表单时的 step.get(key, 默认) 逐一对齐；
+        tests/test_perf_v166.py 的「同签名切换：复用 == 重建」用例做等价兜底。
+        """
+        kind = step.get("type")
+        self._form_roi = list(step.get("roi") or []) or None
+        self._form_templates = list(step.get("templates") or [])
+        self._branch_model_dirty = False
+        if self._form_header is not None:
+            self._form_header.configure(
+                text=f"第 {self.selected_step + 1} 步 · {script_module.STEP_TYPES.get(kind, kind)}")
+
+        if kind == "find_pic":
+            tpl = self._form_templates[0] if self._form_templates else None
+            if self.template_menu is not None:
+                self.template_menu.set(os.path.basename(tpl) if tpl else None)
+            if self._refresh_template_preview is not None:
+                self._refresh_template_preview()
+            self._form_set_entry("threshold", step.get("threshold", 0.88))
+            self._form_set_entry("scales", ", ".join(str(s) for s in step.get("scales", [1.0])))
+            self._form_set_entry("timeout_ms", step.get("timeout_ms", 3000))
+        elif kind == "find_color":
+            self._form_set_entry("colors", ", ".join(str(c) for c in step.get("colors", [])))
+            self._form_set_entry("tolerance", step.get("tolerance", 12))
+            self._form_show_option("mode", step.get("mode", "ratio"))
+            if "min_ratio" in self.form_widgets:
+                self._form_set_entry("min_ratio", step.get("min_ratio", 0.3))
+        elif kind == "click":
+            target = step.get("target", "last_match")
+            self._form_show_option("target", target)
+            if target == "coords":
+                self._form_set_entry("x", step.get("x", 0))
+                self._form_set_entry("y", step.get("y", 0))
+            self._form_show_option("button", step.get("button", "left"))
+            self._form_set_entry("hold_ms", step.get("hold_ms", 60))
+            if target == "last_match":
+                self._form_set_entry("anchor_x", step.get("anchor_x", 0.5))
+                self._form_set_entry("anchor_y", step.get("anchor_y", 0.5))
+                self._form_set_entry("dx_pct", step.get("dx_pct", 0))
+                self._form_set_entry("dy_pct", step.get("dy_pct", 0))
+                self._form_set_entry("dx_px", step.get("dx_px", 0))
+                self._form_set_entry("dy_px", step.get("dy_px", 0))
+        elif kind == "key":
+            key_value = step.get("key", "e")
+            self._form_set_entry("key", _hk_compact(str(key_value)) if key_value else "未设置")
+            self._form_set_entry("hold_ms", step.get("hold_ms", 60))
+            self._form_set_entry("repeat", step.get("repeat", 1))
+            self._form_set_entry("interval_ms", step.get("interval_ms", 80))
+        elif kind == "burst":
+            values = [v for v in (step.get("keys", []) or []) if str(v).strip()]
+            self._form_set_entry("keys", "，".join(_hk_compact(v) for v in values) if values else "未设置")
+            self._form_set_entry("duration_ms", step.get("duration_ms", 35000))
+            self._form_set_entry("interval_ms", step.get("interval_ms", 1000))
+            self._form_set_entry("hold_ms", step.get("hold_ms", 60))
+        elif kind == "wait":
+            mode = step.get("mode", "fixed")
+            self._form_show_option("mode", mode)
+            if mode == "stable":
+                self._form_set_entry("stable_ms", step.get("stable_ms", 300))
+                self._form_set_entry("timeout_ms", step.get("timeout_ms", 15000))
+                self._form_set_entry("diff", step.get("diff", 8))
+            else:
+                self._form_set_entry("ms", step.get("ms", 1000))
+        elif kind == "if":
+            self._form_show_option("cond", step.get("cond", "found"))
+            self._form_set_entry("goto", step.get("goto", 1))
+        elif kind == "goto":
+            self._form_set_entry("target", step.get("target", 1))
+        elif kind == "branch":
+            self._form_set_entry("timeout_ms", step.get("timeout_ms", 8000))
+            self._form_set_entry("else_goto", step.get("else_goto", 1))
+            self._fill_branch_rows(step)
+
+        # 失败策略（所有步骤通用）
+        self._form_show_option("on_fail", step.get("on_fail", "skip"))
+        self._form_set_entry("retry", step.get("retry", 2))
+        self._form_show_option("snapshot", step.get("snapshot", "auto"))
+
+        if kind in ("find_pic", "find_color") and self._refresh_roi_label is not None:
+            self._refresh_roi_label()
+        if kind in ("if", "goto"):
+            self._refresh_jump_hint()
 
     # ---- 表单小部件 ----
     def _form_row(self, label: str, hint: str = ""):
@@ -3151,8 +3310,7 @@ class App(ctk.CTk):
 
     def _form_template_picker(self, step: dict):
         folder = os.path.join(cfg_module.BASE_DIR, "templates")
-        files = sorted(n for n in os.listdir(folder) if n.lower().endswith(".png")) \
-            if os.path.isdir(folder) else []
+        files = self._template_names()
 
         # ---- 大预览：模板到底长什么样，一眼看见 ----
         preview = ctk.CTkFrame(self.step_form, fg_color="#0a0f16", corner_radius=8,
@@ -3195,7 +3353,9 @@ class App(ctk.CTk):
         def pick(name: str):
             rel = os.path.join("templates", name).replace("\\", "/")
             self._form_templates = [rel]
-            step["templates"] = list(self._form_templates)
+            cur = self._current_form_step()      # 控件会被复用，不能再用建表时捕获的旧 step
+            if cur is not None:
+                cur["templates"] = list(self._form_templates)
             self._refresh_step_list()
             self._highlight_step(self.selected_step)
             refresh_preview()
@@ -3220,7 +3380,9 @@ class App(ctk.CTk):
             if path:
                 rel = os.path.join("templates", os.path.basename(path)).replace("\\", "/")
                 self._form_templates = [rel]
-                step["templates"] = list(self._form_templates)
+                cur = self._current_form_step()
+                if cur is not None:
+                    cur["templates"] = list(self._form_templates)
                 self._refresh_step_list()
                 self._highlight_step(self.selected_step)
                 menu.set(os.path.basename(rel))
@@ -3230,6 +3392,7 @@ class App(ctk.CTk):
         ctk.CTkButton(row, text="采集", width=52, height=26, corner_radius=6, font=f(11),
                       fg_color="#17222f", hover_color="#1e2c3d", text_color="#6fa4ff",
                       border_width=1, border_color="#2e4a6b", command=capture).pack(side="right")
+        self._refresh_template_preview = refresh_preview     # 同类型复用表单时直接调它刷新大预览
         refresh_preview()
 
     # ---- 多分支：一行一个「找哪张图 → 跳到第几步」----
@@ -3240,8 +3403,7 @@ class App(ctk.CTk):
             step["cases"] = cases
 
         folder = os.path.join(cfg_module.BASE_DIR, "templates")
-        names = (sorted(n for n in os.listdir(folder) if n.lower().endswith(".png"))
-                 if os.path.isdir(folder) else [])
+        names = self._template_names()
 
         # 带缩略图 + 悬停大图的下拉选项；「未选模板」是纯文字项
         items = [{"label": "未选模板", "path": None}]
@@ -3349,6 +3511,7 @@ class App(ctk.CTk):
         ctk.CTkButton(row, text="全屏框选", width=72, height=26, corner_radius=6, font=f(11),
                       fg_color="#101720", hover_color="#182231", text_color=MUTED,
                       border_width=1, border_color=LINE, command=pick).pack(side="right")
+        self._refresh_roi_label = refresh      # 同类型复用表单时直接调它刷新 ROI 文案
         refresh()
 
     def _collect_form_into_step(self, light: bool = False):

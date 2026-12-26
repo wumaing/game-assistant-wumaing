@@ -346,3 +346,188 @@ def test_refresh_step_list_reuses_row_widgets(tk_root):
     assert stub.step_rows == []
     assert stub.step_empty.winfo_manager() == "pack"
     holder.destroy()
+
+
+# ----------------------------------------------------------------------
+# P1-5A 表单同类型复用：结构不变只灌值（不销毁重建），变了才重建
+# ----------------------------------------------------------------------
+def _form_stub(tk_root, steps, selected=-1):
+    """只建「步骤参数表单」这一个控件的 App 替身（不建整个 App）。"""
+    import types
+    import customtkinter as ctk
+    from app import App
+
+    holder = ctk.CTkFrame(tk_root)
+    holder.pack()
+    form = ctk.CTkScrollableFrame(holder)
+    form.pack(fill="both", expand=True)
+    stub = types.SimpleNamespace(
+        step_form=form, script={"steps": steps}, selected_step=selected,
+        form_widgets={}, form_spec={}, form_maps={},
+        _form_roi=None, _form_templates=[], branch_rows=[], _branch_model_dirty=False,
+        jump_hint=None, step_rows=[], _hl_index=None)
+    for name in ("_render_step_form", "_form_signature", "_fill_step_form",
+                 "_form_set_entry", "_form_show_option", "_fill_branch_rows",
+                 "_form_row", "_form_field_text", "_form_field_number",
+                 "_form_field_option", "_form_field_hotkey", "_form_field_key_list",
+                 "_form_clear_button", "_form_template_picker", "_form_branch_cases",
+                 "_form_roi_picker", "_form_jump_hint", "_refresh_jump_hint",
+                 "_collect_form_into_step", "_collect_branch_cases",
+                 "_entry", "_set_entry", "_template_names", "_current_form_step",
+                 "_canvas_sync"):
+        setattr(stub, name, types.MethodType(getattr(App, name), stub))
+    stub._script_save = lambda *a, **k: None           # 「保存脚本」按钮的 command（不点）
+    stub._add_branch_case = lambda *a, **k: None       # 「＋ 加一个分支」按钮的 command（不点）
+    return holder, stub
+
+
+def test_form_signature_splits_only_layout_changing_fields():
+    """会增删字段的子模式 / 分支条数必须进签名；同结构的普通取值差异不影响签名。"""
+    import types
+    from app import App
+
+    stub = types.SimpleNamespace()
+    sig = lambda step: App._form_signature(stub, step)
+    assert sig({"type": "find_pic", "threshold": 0.9}) == sig({"type": "find_pic"})
+    assert sig({"type": "click"}) != sig({"type": "click", "target": "coords"})
+    assert sig({"type": "find_color"}) != sig({"type": "find_color", "mode": "nearest"})
+    assert sig({"type": "wait"}) != sig({"type": "wait", "mode": "stable"})
+    assert sig({"type": "branch", "cases": [{}]}) == sig({"type": "branch"})      # 空 cases 也渲染 1 行
+    assert sig({"type": "branch", "cases": [{}, {}]}) != sig({"type": "branch", "cases": [{}]})
+    assert sig({"type": "key"}) != sig({"type": "goto"})
+
+
+def test_fill_step_form_updates_values_in_place(tk_root):
+    holder, stub = _form_stub(tk_root, [
+        {"type": "click", "target": "last_match", "anchor_x": 0.2, "hold_ms": 123},
+        {"type": "click", "target": "last_match", "anchor_x": 0.8, "hold_ms": 77,
+         "button": "right"},
+    ], selected=0)
+    stub._render_step_form()
+    kids = list(stub.step_form.winfo_children())
+    anchor_entry = stub.form_widgets["anchor_x"]
+
+    stub.selected_step = 1
+    stub._render_step_form()
+    assert list(stub.step_form.winfo_children()) == kids            # 一个控件都没重建
+    assert stub.form_widgets["anchor_x"] is anchor_entry            # 还是同一个输入框对象
+    assert anchor_entry.get() == "0.8"                              # 值已经换成新步骤的
+    assert stub.form_widgets["hold_ms"].get() == "77"
+    assert stub.form_widgets["button"].get() == "右键"
+    assert stub._form_header.cget("text") == "第 2 步 · 点击"
+    holder.destroy()
+
+
+def test_render_step_form_rebuilds_when_signature_changes(tk_root):
+    holder, stub = _form_stub(tk_root, [
+        {"type": "click", "target": "last_match"},
+        {"type": "click", "target": "coords", "x": 1, "y": 2},
+        {"type": "wait", "mode": "fixed"},
+    ], selected=0)
+    stub._render_step_form()
+    old_hold = stub.form_widgets["hold_ms"]
+
+    stub.selected_step = 1
+    stub._render_step_form()                                        # 子模式变了 → 必须重建
+    assert "x" in stub.form_widgets and "anchor_x" not in stub.form_widgets
+    assert stub.form_widgets["hold_ms"] is not old_hold
+
+    stub.selected_step = 2
+    stub._render_step_form()                                        # 类型变了 → 重建
+    assert set(stub.form_widgets) == {"mode", "ms", "on_fail", "retry", "snapshot"}
+    holder.destroy()
+
+
+def test_template_pick_after_reuse_writes_to_current_step(tk_root):
+    """表单被复用后，模板下拉回调必须写到「当前选中」的步骤，而不是建表时捕获的旧步骤。"""
+    holder, stub = _form_stub(tk_root, [
+        {"type": "find_pic", "templates": ["templates/old.png"]},
+        {"type": "find_pic", "templates": []},
+    ], selected=0)
+    stub._refresh_step_list = lambda: None
+    stub._highlight_step = lambda i: None
+    stub._render_step_form()
+
+    stub.selected_step = 1
+    stub._render_step_form()
+    stub.template_menu._pick({"label": "new.png", "path": None})    # 在「第 2 步」的界面上选模板
+    assert stub.script["steps"][1]["templates"] == ["templates/new.png"]
+    assert stub.script["steps"][0]["templates"] == ["templates/old.png"]
+    holder.destroy()
+
+
+# (「整表重建」用作对照的步骤, 同签名但字段缺省的步骤)
+_FILL_PAIRS = [
+    ({"type": "find_pic", "threshold": 0.77, "scales": [1.0, 1.1], "timeout_ms": 1234,
+      "templates": ["templates/不存在_a.png"], "roi": [1, 2, 30, 40]},
+     {"type": "find_pic"}),
+    ({"type": "find_color", "colors": ["#112233"], "mode": "ratio", "min_ratio": 0.5,
+      "tolerance": 20, "roi": [5, 6, 50, 60]},
+     {"type": "find_color"}),
+    ({"type": "find_color", "colors": ["#112233"], "mode": "nearest", "tolerance": 9},
+     {"type": "find_color", "mode": "nearest"}),
+    ({"type": "click", "target": "last_match", "anchor_x": 0.2, "dy_px": 12,
+      "hold_ms": 100, "button": "right"},
+     {"type": "click"}),
+    ({"type": "click", "target": "coords", "x": 111, "y": 222},
+     {"type": "click", "target": "coords"}),
+    ({"type": "key", "key": "f", "hold_ms": 80, "repeat": 3, "interval_ms": 50},
+     {"type": "key"}),
+    ({"type": "burst", "keys": ["right", "e"], "duration_ms": 5000},
+     {"type": "burst", "keys": ["q"]}),
+    ({"type": "wait", "mode": "fixed", "ms": 750},
+     {"type": "wait"}),
+    ({"type": "wait", "mode": "stable", "stable_ms": 500, "timeout_ms": 9000, "diff": 15},
+     {"type": "wait", "mode": "stable"}),
+    ({"type": "if", "cond": "not_found", "goto": 3, "on_fail": "pause", "retry": 4},
+     {"type": "if"}),
+    ({"type": "goto", "target": 4},
+     {"type": "goto"}),
+    ({"type": "branch", "timeout_ms": 4000, "else_goto": 6,
+      "cases": [{"templates": ["templates/不存在_a.png"], "goto": 2},
+                {"templates": [], "goto": 3}]},
+     {"type": "branch", "cases": [{"goto": 5}, {"templates": ["templates/不存在_b.png"], "goto": 1}]}),
+]
+
+
+@pytest.mark.parametrize("full,minimal", _FILL_PAIRS,
+                         ids=[p[0]["type"] + ("-" + str(p[0].get("mode", p[0].get("target", "")))
+                                              if p[0]["type"] in ("find_color", "click", "wait") else "")
+                              for p in _FILL_PAIRS])
+def test_fill_step_form_equivalent_to_rebuild(tk_root, full, minimal):
+    """同签名切换走复用（fill），显示的每个字段 + 回写结果都必须和整表重建完全一致。
+
+    覆盖每种类型 + 所有子模式 + 字段缺省（新步骤没有该键时回显默认值，不能把上一步的值留下来）。
+    """
+    import copy
+    from app import App
+
+    assert App._form_signature(None, full) == App._form_signature(None, minimal)
+
+    # 路径 A：先按 full 建好整张表单，再切到同签名的 minimal → 走 _fill_step_form（不重建）
+    holder_a, stub_a = _form_stub(tk_root, [copy.deepcopy(full), copy.deepcopy(minimal)], selected=0)
+    stub_a._render_step_form()
+    kids = list(stub_a.step_form.winfo_children())
+    widgets = dict(stub_a.form_widgets)
+    stub_a.selected_step = 1
+    stub_a._render_step_form()
+    assert list(stub_a.step_form.winfo_children()) == kids          # 没销毁重建
+    assert stub_a.form_widgets == widgets                            # 控件对象还是同一批
+    shown_fill = {k: w.get() for k, w in stub_a.form_widgets.items()}
+    tpl_fill = stub_a.template_menu.get() if stub_a.template_menu is not None else None
+    stub_a._collect_form_into_step()
+    via_fill = stub_a.script["steps"][1]
+
+    # 路径 B：对着 minimal 从零建表（原路径，整表重建）→ 同样的收集
+    holder_b, stub_b = _form_stub(tk_root, [copy.deepcopy(minimal), copy.deepcopy(full)], selected=0)
+    stub_b._render_step_form()
+    shown_build = {k: w.get() for k, w in stub_b.form_widgets.items()}
+    tpl_build = stub_b.template_menu.get() if stub_b.template_menu is not None else None
+    stub_b._collect_form_into_step()
+    via_build = stub_b.script["steps"][0]
+
+    assert shown_fill == shown_build
+    assert tpl_fill == tpl_build
+    assert via_fill == via_build
+    holder_a.destroy()
+    holder_b.destroy()
