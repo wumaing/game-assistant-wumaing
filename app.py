@@ -182,6 +182,7 @@ class ThumbOptionMenu(ctk.CTkButton):
         self._current = current
         self._placeholder = placeholder
         self._menu = None
+        self._menu_root = None
         self._preview = None
         self._preview_timer = None
 
@@ -236,7 +237,10 @@ class ThumbOptionMenu(ctk.CTkButton):
         menu.geometry(f"{width}x{h}+{x}+{y}")
 
         menu.bind("<Escape>", lambda _e: self._close())
-        self._root = self.winfo_toplevel()
+        # 注意：属性绝不能叫 self._root —— tkinter.Misc 里 _root 是个方法（返回根窗口），
+        # 覆盖它之后任何走 Misc._root() 的 tkinter 内部调用都会抛
+        # TypeError: 'App' object is not callable，表现为模板下拉第二次就打不开。
+        self._menu_root = self.winfo_toplevel()
         self._menu = menu
         self._bind_id = None
         menu.focus_set()
@@ -246,7 +250,7 @@ class ThumbOptionMenu(ctk.CTkButton):
 
     def _bind_global_click(self):
         if self._menu is not None and self._menu.winfo_exists():
-            self._bind_id = self._root.bind_all("<Button-1>", self._on_global_click, add="+")
+            self._bind_id = self._menu_root.bind_all("<Button-1>", self._on_global_click, add="+")
 
     def _build_item_row(self, parent, item):
         label = item.get("label", "")
@@ -302,7 +306,7 @@ class ThumbOptionMenu(ctk.CTkButton):
         bind_id = getattr(self, "_bind_id", None)
         if bind_id is not None:
             try:
-                self._root.unbind("<Button-1>", bind_id)
+                self._menu_root.unbind("<Button-1>", bind_id)
             except Exception:
                 pass
             self._bind_id = None
