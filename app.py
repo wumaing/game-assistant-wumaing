@@ -178,7 +178,10 @@ class ThumbOptionMenu(ctk.CTkButton):
     def __init__(self, parent, items, command=None, width=180, height=28,
                  current=None, placeholder="未选模板", **kwargs):
         self._items = list(items or [])
-        self._command = command
+        # 选中回调不能存进 self._command：CTkButton.__init__ 会把 self._command 覆盖成它自己的
+        # 按钮回调（= self._toggle），结果 _pick 里调的是 _toggle(当前值, item) → TypeError，
+        # 下拉看着选上了但回调（写回 step、刷新列表）根本没跑。
+        self._on_pick = command
         self._current = current
         self._placeholder = placeholder
         self._menu = None              # 当前打开的菜单（关闭后为 None）
@@ -204,8 +207,9 @@ class ThumbOptionMenu(ctk.CTkButton):
 
     def set_command(self, command):
         """设置选中回调。注意：本组件是 CTkButton，原生 command 已被 _toggle 占用，
-        选中回调必须走这里，不能用 configure(command=...)。"""
-        self._command = command
+        选中回调必须走这里，不能用 configure(command=...)；也存 self._on_pick 而不是
+        self._command —— 后者会被 CTkButton.__init__ 覆盖成按钮点击回调。"""
+        self._on_pick = command
 
     # ---- 下拉开合 ----
     def _toggle(self):
@@ -332,8 +336,8 @@ class ThumbOptionMenu(ctk.CTkButton):
         self._current = item.get("label", "")
         self.configure(text=self._current or self._placeholder)
         self._close()
-        if self._command:
-            self._command(self._current, item)
+        if self._on_pick:
+            self._on_pick(self._current, item)
 
     def _close(self):
         self._cancel_preview()

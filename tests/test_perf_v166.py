@@ -113,6 +113,33 @@ def test_thumb_menu_reuses_cached_window(tk_root):
     holder.destroy()
 
 
+def test_thumb_menu_pick_invokes_constructor_command(tk_root):
+    """选中某项要真的调到构造时传的 command。
+
+    回归：CTkButton.__init__ 会把 self._command 覆盖成它自己的按钮回调（_toggle），
+    旧实现把用户回调也存在 self._command，_pick 时变成 _toggle(值, item) → TypeError，
+    下拉看着选上了但回调（写回 step、刷新列表）根本没跑。
+    """
+    import customtkinter as ctk
+    from app import ThumbOptionMenu
+
+    holder = ctk.CTkFrame(tk_root)
+    holder.pack()
+    picked = []
+    items = [{"label": "未选模板", "path": None}, {"label": "a.png", "path": None}]
+    menu = ThumbOptionMenu(holder, items, command=lambda v, it: picked.append((v, it)),
+                           width=140, current="未选模板")
+    menu.pack()
+    tk_root.update_idletasks()
+
+    menu._pick(items[1])                           # 和点击菜单行完全同一条路径
+    assert picked == [("a.png", items[1])]
+    assert menu.get() == "a.png"
+    assert menu.cget("text") == "a.png"
+    assert callable(menu._command) and menu._command == menu._toggle   # 按钮点击回调没被动过
+    holder.destroy()
+
+
 # ----------------------------------------------------------------------
 # P1-1 步骤高亮增量：只改「旧高亮行 + 新高亮行」
 # ----------------------------------------------------------------------
