@@ -33,7 +33,7 @@
       "id": 2,
       "type": "if",
       "cond": "not_found",
-      "goto": 6,
+      "goto": 5,
       "on_fail": "skip",
       "retry": 1
     },
@@ -66,13 +66,6 @@
       "retry": 1,
       "snapshot": "auto",
       "roi": null
-    },
-    {
-      "id": 5,
-      "type": "goto",
-      "target": 1,
-      "on_fail": "skip",
-      "retry": 1
     },
     {
       "id": 6,
@@ -120,6 +113,15 @@
       "ms": 2000,
       "on_fail": "skip",
       "retry": 1
+    },
+    {
+      "id": 5,
+      "type": "goto",
+      "target": 1,
+      "on_fail": "skip",
+      "retry": 1,
+      "snapshot": "auto",
+      "roi": null
     },
     {
       "id": 11,

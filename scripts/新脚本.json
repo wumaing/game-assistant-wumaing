@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "name": "新脚本",
+  "window": "Marvel Rivals",
+  "loop": {
+    "mode": "infinite",
+    "count": 1,
+    "interval_ms": 2000
+  },
+  "steps": [
+    {
+      "id": 1,
+      "type": "key",
+      "on_fail": "skip",
+      "retry": 1,
+      "key": "f",
+      "hold_ms": 60,
+      "repeat": 1,
+      "interval_ms": 80,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 2,
+      "type": "wait",
+      "on_fail": "skip",
+      "retry": 2,
+      "mode": "fixed",
+      "ms": 35000,
+      "stable_ms": 300,
+      "timeout_ms": 15000,
+      "diff": 8,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 3,
+      "type": "key",
+      "on_fail": "skip",
+      "retry": 1,
+      "key": "e",
+      "hold_ms": 60,
+      "repeat": 1,
+      "interval_ms": 80,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 4,
+      "type": "wait",
+      "on_fail": "skip",
+      "retry": 2,
+      "mode": "fixed",
+      "ms": 3000,
+      "stable_ms": 300,
+      "timeout_ms": 15000,
+      "diff": 8,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 5,
+      "type": "key",
+      "on_fail": "skip",
+      "retry": 1,
+      "key": "x",
+      "hold_ms": 60,
+      "repeat": 1,
+      "interval_ms": 80,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 6,
+      "type": "wait",
+      "on_fail": "skip",
+      "retry": 2,
+      "mode": "fixed",
+      "ms": 3000,
+      "stable_ms": 300,
+      "timeout_ms": 15000,
+      "diff": 8,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 7,
+      "type": "key",
+      "on_fail": "skip",
+      "retry": 2,
+      "key": "x",
+      "hold_ms": 60,
+      "repeat": 1,
+      "interval_ms": 80,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 8,
+      "type": "wait",
+      "on_fail": "skip",
+      "retry": 2,
+      "mode": "fixed",
+      "ms": 2000,
+      "stable_ms": 300,
+      "timeout_ms": 15000,
+      "diff": 8,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 9,
+      "type": "key",
+      "on_fail": "skip",
+      "retry": 2,
+      "key": "x",
+      "hold_ms": 60,
+      "repeat": 1,
+      "interval_ms": 80,
+      "snapshot": "auto",
+      "roi": null
+    }
+  ]
+}
