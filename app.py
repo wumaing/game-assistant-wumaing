@@ -46,6 +46,7 @@ except Exception:
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
 
+from modules import app_icon
 from modules import config as cfg_module
 from modules import inputs, macro as macro_module, mouse_hotkey, script as script_module, vision, window
 from modules import ui_canvas
@@ -550,6 +551,8 @@ class QueueHandler(logging.Handler):
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
+        # 标题栏 / 任务栏图标（assets/icon.ico），同时设为后续 Toplevel 的默认图标
+        app_icon.apply_window_icon(self)
         ctk.set_appearance_mode("dark")
         self.title("游戏助手")
         self.geometry("1280x880")
@@ -4668,6 +4671,8 @@ class App(ctk.CTk):
 
 
 def main():
+    # 必须在创建窗口之前设置，否则源码运行时任务栏会把图标归到 python.exe
+    app_icon.set_app_user_model_id()
     app = App()
     # 点右上角 × 时走收尾流程（停线程、松按键），而不是直接销毁窗口
     app.protocol("WM_DELETE_WINDOW", app._on_close)

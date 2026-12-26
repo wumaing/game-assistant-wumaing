@@ -72,6 +72,7 @@ python app.py
 :: 注意 --manifest 必须写绝对路径：--specpath build 会让相对路径变成 build\build\app.manifest
 python -m PyInstaller --noconfirm --onefile --noconsole --name "游戏助手" ^
   --manifest "%CD%\build\app.manifest" --collect-all customtkinter ^
+  --icon "%CD%\assets\icon.ico" --add-data "%CD%\assets;assets" ^
   --distpath . --workpath build --specpath build app.py
 ```
 
