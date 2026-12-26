@@ -141,6 +141,19 @@ def test_thumb_menu_pick_invokes_constructor_command(tk_root):
 
 
 # ----------------------------------------------------------------------
+# P1-5B 全局绘制方式：polygon_shapes（画布条目少 ~80%）
+# ----------------------------------------------------------------------
+def test_polygon_shapes_drawing_method_set_before_widgets():
+    """import app 之后 CTk 的绘制方式必须是 polygon_shapes，且设置行在任何控件/类定义之前。"""
+    import customtkinter as ctk
+    import app  # noqa: F401  (import 即生效)
+
+    assert ctk.DrawEngine.preferred_drawing_method == "polygon_shapes"
+    set_line = APP_SRC.index('ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"')
+    assert set_line < APP_SRC.index("class ThumbOptionMenu")      # 模块级、建任何控件之前
+
+
+# ----------------------------------------------------------------------
 # P1-1 步骤高亮增量：只改「旧高亮行 + 新高亮行」
 # ----------------------------------------------------------------------
 class _FakeWidget:

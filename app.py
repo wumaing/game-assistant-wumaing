@@ -54,6 +54,11 @@ from modules.engine import GameAutoEngine
 from modules.ui_capture import capture_region, select_client_region
 from modules.version import VERSION_TAG
 
+# CTk 6.0 在 Windows 上默认 font_shapes：圆角/边框用形状字体字形画，一个控件要建十几个画布条目；
+# 换成 polygon_shapes（macOS 默认值）后圆角改用多边形，外观一致、画布条目少 ~80%（整页 2683→544），
+# 建界面 / 重绘 / 还原重排都更快。必须在创建任何 CTk 控件之前设置：DrawEngine 在控件 __init__ 时读它。
+ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"
+
 # ---------------- 配色（沿用深色方案）----------------
 BG = "#0d1117"
 PANEL2 = "#1b2330"
