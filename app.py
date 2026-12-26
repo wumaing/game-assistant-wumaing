@@ -1093,6 +1093,15 @@ class App(ctk.CTk):
             self.pages[key] = page
 
     def _show_page(self, key: str):
+        # P2-1：只让当前页挂在 grid 里（mapped），其余页 grid_remove() 摘掉。
+        # Tk 从最小化还原时会把所有 mapped 的 Tk 窗口整树重排/重绘，开销 ∝ mapped 窗口数
+        #（实测 ~0.3–0.7ms/个）；5 页叠着常驻 mapped 时全 app ~1600 个 Tk 窗口 → 还原 680–790ms。
+        # 摘掉后只有当前页（+顶栏/日志/导航）参与还原重排。返回该页时再 grid 回唯一的格子。
+        for name, page in self.pages.items():
+            if name == key:
+                page.grid(row=0, column=0, sticky="nsew")
+            else:
+                page.grid_remove()
         self.pages[key].tkraise()
         for name, button in self.nav_buttons.items():
             active = name == key

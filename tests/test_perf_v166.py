@@ -544,3 +544,42 @@ def test_fill_step_form_equivalent_to_rebuild(tk_root, full, minimal):
     assert via_fill == via_build
     holder_a.destroy()
     holder_b.destroy()
+
+
+# ----------------------------------------------------------------------
+# P2-1 切页卸载：只留当前页挂 grid（mapped），其余页 grid_remove
+# ----------------------------------------------------------------------
+def test_show_page_unmaps_other_pages(tk_root):
+    """切页后只有当前页还挂在 grid 里；其余页摘掉（unmapped 不参与最小化还原的整树重排），切回来能复位。"""
+    import types
+    import customtkinter as ctk
+    from app import App, ACCENT, MUTED
+
+    host = ctk.CTkFrame(tk_root)
+    host.pack()
+    host.grid_rowconfigure(0, weight=1)
+    host.grid_columnconfigure(0, weight=1)
+    pages = {}
+    for key in ("a", "b", "c"):
+        page = ctk.CTkFrame(host)
+        page.grid(row=0, column=0, sticky="nsew")        # 建时全 grid（和 _build_shell 一样）
+        pages[key] = page
+    nav = {k: ctk.CTkButton(host, text=k) for k in pages}
+    stub = types.SimpleNamespace(pages=pages, nav_buttons=nav)
+    stub._show_page = types.MethodType(App._show_page, stub)
+
+    stub._show_page("a")
+    assert [k for k, p in pages.items() if p.grid_info()] == ["a"]      # 其余页被 grid_remove
+    assert pages["b"].winfo_manager() == ""
+
+    stub._show_page("b")
+    assert [k for k, p in pages.items() if p.grid_info()] == ["b"]
+    info = pages["b"].grid_info()
+    assert info.get("row") == 0 and info.get("column") == 0
+    assert set(info.get("sticky")) == set("nsew")        # Tk 会把 "nsew" 归一成 "nesw"，按集合比
+    assert nav["b"].cget("text_color") == ACCENT and nav["a"].cget("text_color") == MUTED
+
+    stub._show_page("a")                                # 切回来：重新挂回同一格
+    assert [k for k, p in pages.items() if p.grid_info()] == ["a"]
+    assert nav["a"].cget("text_color") == ACCENT
+    host.destroy()
