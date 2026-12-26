@@ -3870,9 +3870,9 @@ class App(ctk.CTk):
         self.set_entries["poll_interval_ms"] = self._entry(row, "200", 110)
         self.set_entries["poll_interval_ms"].pack(side="left")
 
-        row = self._field_row(body, "点 × 的行为", "最小化 = 收到任务栏，后台继续运行")
+        row = self._field_row(body, "点 × 的行为", "最小化 = 收进系统托盘，后台继续运行")
         self.close_action_menu = ctk.CTkOptionMenu(
-            row, values=["真正退出", "最小化到任务栏"], width=170, height=30,
+            row, values=["真正退出", "最小化到托盘"], width=170, height=30,
             corner_radius=7, font=f(12), fg_color="#0f151d", button_color="#1b2330",
             button_hover_color="#26303f", text_color=TEXT, dropdown_font=f(12))
         self.close_action_menu.pack(side="left")
@@ -4114,7 +4114,7 @@ class App(ctk.CTk):
             self._set_entry(self.set_entries["poll_interval_ms"], poll)
         self._poll_interval_ms = max(50, min(2000, poll))
         close_action = settings.get("close_action", "exit")
-        self.close_action_menu.set("最小化到任务栏" if close_action == "minimize" else "真正退出")
+        self.close_action_menu.set("最小化到托盘" if close_action == "minimize" else "真正退出")
 
     def _record_skill_key(self, widget):
         """技能键只能绑一个键：录到组合键时只取主键，不让人以为 Ctrl+Z 能用。"""
@@ -4207,7 +4207,7 @@ class App(ctk.CTk):
         cfg["settings"]["speed"] = round(self._num(self.set_entries["speed"], 1.0, float, 0.06, 15.0), 2)
         cfg["settings"]["instant_move"] = bool(self.set_switches["instant_move"].get())
         cfg["settings"]["poll_interval_ms"] = self._num(self.set_entries["poll_interval_ms"], 200, int, 50, 2000)
-        cfg["settings"]["close_action"] = "minimize" if self.close_action_menu.get() == "最小化到任务栏" else "exit"
+        cfg["settings"]["close_action"] = "minimize" if self.close_action_menu.get() == "最小化到托盘" else "exit"
         cfg["settings"]["record_flags"] = {
             "keyboard": bool(self.set_switches["rec_keyboard"].get()),
             "mouse_click": bool(self.set_switches["rec_mouse_click"].get()),

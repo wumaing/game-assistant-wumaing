@@ -116,7 +116,7 @@ DEFAULT_CONFIG = {
         "on_window_lost": "pause",
         # 界面轮询间隔（毫秒）：越大越省 CPU、界面越顺滑，但状态/统计刷新会稍慢
         "poll_interval_ms": 200,
-        # 点右上角 × 的行为：exit = 真正退出并停止所有任务；minimize = 最小化到任务栏，后台继续运行
+        # 点右上角 × 的行为：exit = 真正退出并停止所有任务；minimize = 最小化到托盘，后台继续运行
         "close_action": "exit",
     },
     "hotkeys": {
