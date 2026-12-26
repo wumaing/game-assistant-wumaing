@@ -71,6 +71,48 @@ def test_thumb_menu_can_open_twice(tk_root):
     holder.destroy()
 
 
+def test_thumb_menu_reuses_cached_window(tk_root):
+    """P1-3：菜单窗口只建一次，关闭只 withdraw，再打开复用同一个窗口。"""
+    import customtkinter as ctk
+    from app import ThumbOptionMenu
+
+    holder = ctk.CTkFrame(tk_root)
+    holder.pack()
+    items = [{"label": "未选模板", "path": None},
+             {"label": "a.png", "path": None},
+             {"label": "b.png", "path": None}]
+    menu = ThumbOptionMenu(holder, items, width=140)
+    menu.pack()
+    tk_root.update_idletasks()
+
+    menu._open()
+    first_win = menu._menu
+    assert first_win is not None and first_win is menu._menu_cache
+    assert len(menu._menu_rows) == 3
+    menu._close()
+    tk_root.update_idletasks()
+    assert menu._menu is None
+
+    menu.set("b.png")                              # 关了之后换值 → 重开时高亮要跟着挪
+    menu._open()
+    tk_root.update_idletasks()
+    assert menu._menu is first_win                 # 同一个窗口，没有重建
+    assert menu._menu_sel == "b.png"
+    assert menu._menu_rows[2][0].cget("fg_color") == "#17352e"
+    assert menu._menu_rows[0][0].cget("fg_color") == "transparent"
+    menu._close()
+    tk_root.update_idletasks()
+
+    menu.set("未选模板")
+    menu._open()
+    tk_root.update_idletasks()
+    assert menu._menu_sel == "未选模板"
+    assert menu._menu_rows[0][0].cget("fg_color") == "#17352e"
+    assert menu._menu_rows[2][0].cget("fg_color") == "transparent"
+    menu._close()
+    holder.destroy()
+
+
 # ----------------------------------------------------------------------
 # P1-1 步骤高亮增量：只改「旧高亮行 + 新高亮行」
 # ----------------------------------------------------------------------

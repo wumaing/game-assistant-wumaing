@@ -181,7 +181,11 @@ class ThumbOptionMenu(ctk.CTkButton):
         self._command = command
         self._current = current
         self._placeholder = placeholder
-        self._menu = None
+        self._menu = None              # 当前打开的菜单（关闭后为 None）
+        self._menu_cache = None        # 建好一次的菜单窗口：关闭只 withdraw，下次 _open 直接复用
+        self._menu_rows = []           # 缓存菜单里的 (行容器, 文字标签)，刷新选中态用
+        self._menu_h = 0               # 缓存菜单的高度（建时算一次）
+        self._menu_sel = None          # 缓存行里当前显示为选中的 label
         self._menu_root = None
         self._preview = None
         self._preview_timer = None
@@ -213,15 +217,36 @@ class ThumbOptionMenu(ctk.CTkButton):
     def _open(self):
         if self._menu is not None and self._menu.winfo_exists():
             return
-        menu = Toplevel(self)
-        menu.overrideredirect(True)
-        menu.attributes("-topmost", True)
-        menu.configure(bg=PANEL2)
+        menu = self._menu_cache
+        if menu is None or not menu.winfo_exists():
+            menu = self._build_menu()
 
         self.update_idletasks()
         x = self.winfo_rootx()
         y = self.winfo_rooty() + self.winfo_height() + 2
         width = max(self.winfo_width(), 220)
+        self._refresh_menu_selection()
+        menu.geometry(f"{width}x{self._menu_h}+{x}+{y}")
+        menu.deiconify()
+        menu.lift()
+        self._menu = menu
+        self._bind_id = None
+        menu.focus_set()
+        # 关键：延迟绑定全局点击。若此刻立刻 bind_all，打开本下拉的那一下
+        # <Button-1> 会冒泡到这里被当成「点外部」，弹窗刚开就被关掉。
+        self.after(50, self._bind_global_click)
+
+    def _build_menu(self):
+        """首次打开时把菜单窗口和全部行建好（约 250ms）；之后 _open 直接复用。
+
+        v1.6.6：以前每次打开都现建 12 行 CTk 控件 + CTkScrollableFrame、关闭再销毁，
+        开一次 ~260ms、关一次 ~130ms。现在只建一次，关闭仅 withdraw。
+        """
+        menu = Toplevel(self)
+        menu.overrideredirect(True)
+        menu.attributes("-topmost", True)
+        menu.configure(bg=PANEL2)
+        menu.withdraw()
 
         body = ctk.CTkFrame(menu, fg_color=PANEL2, corner_radius=8,
                             border_width=1, border_color=LINE)
@@ -229,24 +254,35 @@ class ThumbOptionMenu(ctk.CTkButton):
 
         rows = ctk.CTkScrollableFrame(body, fg_color="transparent")
         rows.pack(fill="both", expand=True, padx=4, pady=4)
+        self._menu_rows = []
         for item in self._items:
             self._build_item_row(rows, item)
 
         menu.update_idletasks()
-        h = min(rows.winfo_reqheight() + 16, 320)
-        menu.geometry(f"{width}x{h}+{x}+{y}")
-
+        self._menu_h = min(rows.winfo_reqheight() + 16, 320)
+        self._menu_sel = self._current
         menu.bind("<Escape>", lambda _e: self._close())
         # 注意：属性绝不能叫 self._root —— tkinter.Misc 里 _root 是个方法（返回根窗口），
         # 覆盖它之后任何走 Misc._root() 的 tkinter 内部调用都会抛
         # TypeError: 'App' object is not callable，表现为模板下拉第二次就打不开。
         self._menu_root = self.winfo_toplevel()
-        self._menu = menu
-        self._bind_id = None
-        menu.focus_set()
-        # 关键：延迟绑定全局点击。若此刻立刻 bind_all，打开本下拉的那一下
-        # <Button-1> 会冒泡到这里被当成「点外部」，弹窗刚开就被关掉。
-        self.after(50, self._bind_global_click)
+        self._menu_cache = menu
+        return menu
+
+    def _refresh_menu_selection(self):
+        """复用菜单时把「选中行」高亮挪到当前值：只 configure 变了的那两行。"""
+        last, cur = self._menu_sel, self._current
+        if last == cur:
+            return
+        for (row, txt), item in zip(self._menu_rows, self._items):
+            label = item.get("label", "")
+            if label == cur:
+                row.configure(fg_color="#17352e")
+                txt.configure(text_color=TEXT)
+            elif label == last:
+                row.configure(fg_color="transparent")
+                txt.configure(text_color=MUTED)
+        self._menu_sel = cur
 
     def _bind_global_click(self):
         if self._menu is not None and self._menu.winfo_exists():
@@ -268,6 +304,7 @@ class ThumbOptionMenu(ctk.CTkButton):
             txt.pack(side="left", fill="x", expand=True, padx=10, pady=6)
             for w in (row, txt):
                 w.bind("<Button-1>", lambda _e, it=item: self._pick(it))
+            self._menu_rows.append((row, txt))
             return
 
         if image is None:
@@ -289,6 +326,7 @@ class ThumbOptionMenu(ctk.CTkButton):
             w.bind("<Button-1>", lambda _e, it=item: self._pick(it))
             w.bind("<Enter>", lambda _e, p=path, it=item: self._schedule_preview(it, p))
             w.bind("<Leave>", lambda _e: self._cancel_preview())
+        self._menu_rows.append((row, txt))
 
     def _pick(self, item):
         self._current = item.get("label", "")
@@ -299,9 +337,9 @@ class ThumbOptionMenu(ctk.CTkButton):
 
     def _close(self):
         self._cancel_preview()
-        if self._menu is not None and self._menu.winfo_exists():
-            self._menu.destroy()
-        self._menu = None
+        menu, self._menu = self._menu, None
+        if menu is not None and menu.winfo_exists():
+            menu.withdraw()          # 只藏不毁：菜单是建好缓存的，下次 _open 直接复用
         # 精确解绑，别用 unbind_all 误伤其它组件/其它下拉的 bind_all
         bind_id = getattr(self, "_bind_id", None)
         if bind_id is not None:
