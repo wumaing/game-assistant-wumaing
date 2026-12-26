@@ -12,7 +12,7 @@ Windows 桌面小工具：自动开局、连点连摁、键鼠宏录制回放、
 
 ## 下载
 
-到 [Releases](https://github.com/wumaing/game-assistant/releases/latest) 下载 `GameAssistant_v1.6.6.exe`（即"游戏助手"，单文件免安装，不用装 Python；GitHub 会丢掉中文附件名，所以用英文名，下载后可自行改名）。
+到 [Releases](https://github.com/wumaing/game-assistant-wumaing/releases/latest) 下载 `GameAssistant_v1.6.6.exe`（即"游戏助手"，单文件免安装，不用装 Python；GitHub 会丢掉中文附件名，所以用英文名，下载后可自行改名）。
 
 1. 下载后放进任意文件夹（首次运行会在同目录生成 `config.json`、`logs/`、`macros/`）；
 2. **双击运行**，UAC 弹窗点「是」（内置提权清单，不需要右键）；
