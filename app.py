@@ -534,6 +534,8 @@ class App(ctk.CTk):
         self.script_paths: dict[str, str] = {}
         self.selected_step = -1
         self.step_rows: list[dict] = []
+        # 增量高亮：记录当前高亮的是哪一行（None = 没有行处于高亮态，比如列表刚重建完）
+        self._hl_index = None
         # 步骤列表拖动排序（v1.6.5：按住 4px 即拖，只显示插入线，不再有跟随浮层）
         self._drag_src = -1
         self._drag_active = False
@@ -2285,6 +2287,7 @@ class App(ctk.CTk):
             if child is not self.step_empty:
                 child.destroy()
         self.step_rows = []
+        self._hl_index = None      # 行都是新建的（默认未高亮态），旧高亮记录作废
         steps = self.script.get("steps", [])
         if not steps:
             self.step_empty.pack(pady=60)
@@ -2667,14 +2670,37 @@ class App(ctk.CTk):
         item["frame"].configure(fg_color=CARD, border_width=1,
                                 border_color="#2a5a4f" if selected else "#1c2634")
 
+    def _set_step_row_state(self, item: dict, selected: bool):
+        """把一行切成「高亮态」或「普通态」（3 个控件 configure，单行约 7ms）。"""
+        item["frame"].configure(fg_color=CARD,
+                                border_color="#2a5a4f" if selected else "#1c2634")
+        item["stripe"].configure(fg_color=ACCENT if selected else "transparent")
+        item["num"].configure(text_color="#04201a" if selected else DIM,
+                              fg_color=ACCENT if selected else "transparent")
+
     def _highlight_step(self, index: int):
-        for item in getattr(self, "step_rows", []):
-            selected = item["index"] == index
-            item["frame"].configure(fg_color=CARD,
-                                    border_color="#2a5a4f" if selected else "#1c2634")
-            item["stripe"].configure(fg_color=ACCENT if selected else "transparent")
-            item["num"].configure(text_color="#04201a" if selected else DIM,
-                                  fg_color=ACCENT if selected else "transparent")
+        """把高亮挪到第 index 行：只改「旧高亮行 + 新高亮行」两行。
+
+        以前每调一次就把 19 行 × 3 个控件全部 configure 一遍（实测 112–142ms），
+        而选中步骤、运行脚本每走一步都会调到这里（v1.6.6 改为增量，~10ms）。
+        不变式：除 _hl_index 指向的那一行外，其余行都处于未高亮的默认态。
+        """
+        rows = getattr(self, "step_rows", [])
+        last = getattr(self, "_hl_index", None)
+        if last == index and any(item.get("index") == index for item in rows):
+            return                                  # 已经高亮在这一行，不用再碰控件
+        if last is not None:
+            for item in rows:
+                if item.get("index") == last:
+                    self._set_step_row_state(item, False)
+                    break
+        found = False
+        for item in rows:
+            if item.get("index") == index:
+                self._set_step_row_state(item, True)
+                found = True
+                break
+        self._hl_index = index if found else None
 
     def _select_step(self, index: int):
         if index == self.selected_step:
