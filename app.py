@@ -49,7 +49,7 @@ sys.path.insert(0, PROJECT_DIR)
 
 from modules import app_icon
 from modules import config as cfg_module
-from modules import inputs, macro as macro_module, mouse_hotkey, script as script_module, vision, window
+from modules import inputs, macro as macro_module, mouse_hotkey, script as script_module, tray as tray_module, vision, window
 from modules import ui_canvas
 from modules.clicker import Clicker
 from modules.engine import GameAutoEngine
@@ -570,6 +570,10 @@ class App(ctk.CTk):
 
         self.clicker = Clicker(log=logging.getLogger("clicker"))
         self.mouse_hotkey = None
+        # 系统托盘（v1.6.6）：最小化收进托盘，单击托盘图标 / 右键「显示主界面」恢复
+        self.tray: tray_module.TrayIcon | None = None
+        self._tray_hidden = False      # True = 窗口正收在托盘里
+        self._win_zoomed = False       # 记下最大化状态，托盘恢复时还原
         self._ck_combo = "f9"
         self._ck_guard_until = 0.0
         self.recorder: macro_module.Recorder | None = None
@@ -645,6 +649,9 @@ class App(ctk.CTk):
         self._register_hotkeys()
         self._refresh_macro_list()
         self._log("界面已就绪：左侧切换功能，F9 连点 / F10 录制 / F11 回放 / F12 急停")
+        self._start_tray()
+        self.bind("<Unmap>", self._on_window_unmap)
+        self.bind("<Configure>", self._on_window_configure)
         self.after(300, self._poll)
 
     # ==================================================================
@@ -4473,6 +4480,13 @@ class App(ctk.CTk):
                         self._toggle_clicker("mouse")
                 elif kind == "hotkey":
                     self._dispatch_hotkey(event[1])
+                elif kind == "tray":
+                    if event[1] == "show":
+                        self._restore_from_tray()
+                    elif event[1] == "exit":
+                        # 托盘「退出」：无视 close_action，走完整退出清理；窗口已销毁，不再排下一次轮询
+                        self._on_close(force_exit=True)
+                        return
         except queue.Empty:
             pass
 
@@ -4534,7 +4548,8 @@ class App(ctk.CTk):
             self.macro_play_btn.configure(text="▶  回放选中宏（F11）", fg_color="#17352e", text_color=ACCENT)
             self.macro_status.configure(text="回放已结束", text_color=DIM)
 
-        self.after(self._poll_interval_ms, self._poll)
+        # 收进托盘时用更短间隔轮询，托盘点击 50ms 内就能被主线程接住；正常显示时用设置里的间隔
+        self.after(self._POLL_HIDDEN_MS if self._tray_hidden else self._poll_interval_ms, self._poll)
 
     # ==================================================================
     # 日志
@@ -4647,24 +4662,90 @@ class App(ctk.CTk):
             self._log("热键触发一键急停")
 
     # ------------------------------------------------------------------
+    # 系统托盘（v1.6.6）：最小化收进托盘；单击 / 右键「显示主界面」恢复；右键「退出」干净退出
+    # ------------------------------------------------------------------
+    _POLL_HIDDEN_MS = 50   # 收进托盘后的轮询间隔（ms），让托盘点击尽快被主线程接住
+
+    def _start_tray(self):
+        """创建通知区域托盘图标（失败只记日志，不影响主功能）。"""
+        if self.tray is not None:
+            return
+        icon = app_icon.icon_path()
+        if not icon:
+            self._log("未找到 assets/icon.ico，系统托盘不可用")
+            return
+        # 托盘线程回调只往 ui_events 塞事件，由主线程 _poll 派发（同热键回调约定）
+        tray = tray_module.TrayIcon(
+            icon, tip="游戏助手",
+            on_show=lambda: self.ui_events.put(("tray", "show")),
+            on_exit=lambda: self.ui_events.put(("tray", "exit")),
+            log=logging.getLogger("app"))
+        if tray.start():
+            self.tray = tray
+
+    def _on_window_configure(self, event):
+        """只记最大化状态；<Configure> 子控件也会冒上来，必须认准 event.widget is self。"""
+        if event.widget is not self:
+            return
+        try:
+            self._win_zoomed = self.state() == "zoomed"
+        except Exception:
+            pass
+
+    def _on_window_unmap(self, event):
+        """窗口最小化（任务栏最小化按钮 / 关闭动作设为最小化 / Win+↓）→ 收进托盘，不占任务栏。"""
+        if event.widget is not self:
+            return
+        try:
+            if self.state() != "iconic":
+                return
+            self.withdraw()   # withdraw 触发的第二次 <Unmap> 状态是 withdrawn，会在这里直接 return
+        except Exception:
+            return
+        self._tray_hidden = True
+        self._log("已最小化到系统托盘，后台继续运行（单击托盘图标恢复）")
+
+    def _restore_from_tray(self):
+        """从托盘恢复主界面并置前（单击托盘图标 / 右键「显示主界面」）。"""
+        self._tray_hidden = False
+        try:
+            self.deiconify()
+            if self._win_zoomed:
+                self.state("zoomed")
+            self.lift()
+            self.focus_force()
+            # 短暂置顶再取消：Windows 会拦截后台进程抢焦点，置顶能确保窗口真的浮到最前
+            self.attributes("-topmost", True)
+
+            def _drop_topmost():
+                try:
+                    self.attributes("-topmost", False)
+                except Exception:
+                    pass
+
+            self.after(60, _drop_topmost)
+        except Exception as exc:
+            self._log(f"从托盘恢复窗口失败：{exc}")
+
+    # ------------------------------------------------------------------
     # 关闭窗口时的收尾
     # ------------------------------------------------------------------
-    def _on_close(self):
+    def _on_close(self, force_exit: bool = False):
         """
-        点右上角 × 时按配置分流：
+        点右上角 × / 托盘右键「退出」时的收尾。
 
         - close_action = "exit"：真正退出，停线程、松按键、销毁窗口；
-        - close_action = "minimize"：只最小化到任务栏，后台任务照常跑，
-          点任务栏图标即可恢复（不碰任何线程/按键，避免误停挂机）。
+        - close_action = "minimize"（且不是从托盘菜单退出）：只最小化，由 <Unmap> 收进系统托盘，
+          后台任务照常跑（不碰任何线程/按键，避免误停挂机），单击托盘图标即可恢复；
+        - force_exit=True（托盘右键「退出」）：无视 close_action，直接走下面完整的退出清理。
         """
         try:
             close_action = (self.cfg.get("settings", {}) or {}).get("close_action", "exit")
         except Exception:
             close_action = "exit"
 
-        if close_action == "minimize":
-            self.iconify()
-            self._log("已最小化到任务栏，后台继续运行（点任务栏图标恢复）")
+        if close_action == "minimize" and not force_exit:
+            self.iconify()   # 触发 <Unmap> → withdraw 收进系统托盘
             return
 
         self._log("正在关闭：停止所有任务并释放按键")
@@ -4687,6 +4768,14 @@ class App(ctk.CTk):
             inputs.release_all()
         except Exception:
             pass
+        # 移除托盘图标并结束托盘线程（不留幽灵图标）
+        self._tray_hidden = False
+        if self.tray is not None:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+            self.tray = None
         try:
             self.destroy()
         except Exception:
