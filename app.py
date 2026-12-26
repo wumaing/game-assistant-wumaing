@@ -2323,86 +2323,147 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # 脚本：步骤列表
     # ------------------------------------------------------------------
+    # 步骤类型 → (徽标文字色, 徽标底色)
+    _STEP_BADGE_COLORS = {"find_pic": ("#2f6fe4", "#0f1c30"), "find_color": ("#b472ff", "#1b1330"),
+                          "click": ("#2fd6b0", "#0f2a25"), "key": ("#ffb020", "#2a210f"),
+                          "burst": ("#ff8a3d", "#2a1a0f"),
+                          "wait": ("#8a97ac", "#1a2129"), "if": ("#ff7a90", "#2a141a"),
+                          "goto": ("#e05cff", "#241030"), "branch": ("#4ad6ff", "#0f2530")}
+
     def _refresh_step_list(self):
-        for child in list(self.step_list.winfo_children()):
-            if child is not self.step_empty:
-                child.destroy()
-        self.step_rows = []
-        self._hl_index = None      # 行都是新建的（默认未高亮态），旧高亮记录作废
+        """刷新左侧步骤列表：复用已有行，只原地改文字/徽标/缩略图，不再整表销毁重建。
+
+        v1.6.6：以前每次刷新都把 19 行 × 8–10 个 CTk 控件全销毁再全新建（实测 487–580ms）。
+        上移/下移/删除/添加/拖完/选模板/清 ROI 都会走这里，所以列表操作处处卡。
+        现在行控件和 step_rows 一一对应：条数不变就只 update，少了的销毁、多了的才新建。
+        """
         steps = self.script.get("steps", [])
+        rows = self.step_rows
         if not steps:
+            for item in rows:
+                try:
+                    item["frame"].destroy()
+                except Exception:
+                    pass
+            self.step_rows = []
+            self._hl_index = None      # 行都没了，高亮记录作废
             self.step_empty.pack(pady=60)
             return
         self.step_empty.pack_forget()
 
-        colors = {"find_pic": ("#2f6fe4", "#0f1c30"), "find_color": ("#b472ff", "#1b1330"),
-                  "click": ("#2fd6b0", "#0f2a25"), "key": ("#ffb020", "#2a210f"),
-                  "burst": ("#ff8a3d", "#2a1a0f"),
-                  "wait": ("#8a97ac", "#1a2129"), "if": ("#ff7a90", "#2a141a"),
-                  "goto": ("#e05cff", "#241030"), "branch": ("#4ad6ff", "#0f2530")}
+        while len(rows) > len(steps):
+            item = rows.pop()
+            try:
+                item["frame"].destroy()
+            except Exception:
+                pass
         for index, step in enumerate(steps):
-            kind = step.get("type", "")
-            accent, bg = colors.get(kind, (MUTED, CARD))
-            row = ctk.CTkFrame(self.step_list, fg_color=CARD, corner_radius=9,
-                               height=54, border_width=1, border_color="#1c2634")
-            row.pack(fill="x", pady=3, padx=2)
-
-            # v1.6.5：行内不再预留插入线控件。拖动时只由 _drag_line 在行间缝隙画一条线，
-            # 行本身保持原样（不空位、不高亮、不重排），视觉上只有"将要插入的位置"在动。
-
-            stripe = ctk.CTkFrame(row, width=5, height=40, fg_color="transparent", corner_radius=2)
-            stripe.pack(side="left", padx=(4, 0))
-
-            num = ctk.CTkLabel(row, text=f"{index + 1:02d}", font=f(11, "bold"),
-                               text_color=DIM, width=28)
-            num.pack(side="left", padx=(6, 4))
-
-            badge = ctk.CTkLabel(row, text=script_module.STEP_TYPES.get(kind, kind),
-                                 font=f(10, "bold"), text_color=accent, fg_color=bg,
-                                 corner_radius=5, width=52, height=20)
-            badge.pack(side="left", padx=(0, 8))
-
-            # 找图步骤直接显示模板缩略图：不用记文件名，一眼知道在找什么
-            thumb_widget = None
-            if kind == "find_pic":
-                tpls = [t for t in (step.get("templates") or []) if t]
-                thumb = _thumb_image(_abs_template(tpls[0]), 62, 34) if tpls else None
-                if thumb:
-                    thumb_widget = ctk.CTkLabel(row, text="", image=thumb, fg_color="#0a0f16",
-                                                corner_radius=5, width=64, height=36)
-                    thumb_widget.image = thumb
-                else:
-                    thumb_widget = ctk.CTkLabel(row, text="缺图", font=f(9), text_color="#8a5560",
-                                                fg_color="#1a1218", corner_radius=5,
-                                                width=64, height=36)
-                thumb_widget.pack(side="left", padx=(0, 8))
-
-            summary = ctk.CTkLabel(row, text=script_module.step_summary(step), font=f(11),
-                                   text_color="#c6d3e6", anchor="w")
-            summary.pack(side="left", fill="x", expand=True)
-
-            result = ctk.CTkLabel(row, text="", font=f(10), text_color=DIM, width=96)
-            result.pack(side="left", padx=(4, 6))
-
-            for text, command in (("✕", lambda i=index: self._delete_step(i)),
-                                  ("↓", lambda i=index: self._move_step(i, 1)),
-                                  ("↑", lambda i=index: self._move_step(i, -1))):
-                ctk.CTkButton(row, text=text, width=24, height=24, corner_radius=6, font=f(10),
-                              fg_color="transparent", hover_color="#222c3a", text_color=DIM,
-                              command=command).pack(side="right", padx=1)
-
-            item = {"frame": row, "summary": summary, "result": result, "num": num,
-                    "badge": badge, "stripe": stripe, "thumb": thumb_widget, "index": index}
-            self.step_rows.append(item)
-            self._bind_step_row(item, index)
+            if index < len(rows):
+                item = rows[index]
+                self._update_step_row(item, index, step)
+            else:
+                item = self._build_step_row(index, step)
+                rows.append(item)
+            self._bind_step_row(item)
         self._highlight_step(self.selected_step)
 
-    def _bind_step_row(self, item: dict, index: int):
+    def _build_step_row(self, index: int, step: dict) -> dict:
+        """新建一行（只在首次打开脚本、步骤数变多时发生）。行的初始态 = 未高亮。"""
+        kind = step.get("type", "")
+        accent, bg = self._STEP_BADGE_COLORS.get(kind, (MUTED, CARD))
+        row = ctk.CTkFrame(self.step_list, fg_color=CARD, corner_radius=9,
+                           height=54, border_width=1, border_color="#1c2634")
+        row.pack(fill="x", pady=3, padx=2)
+
+        # v1.6.5：行内不再预留插入线控件。拖动时只由 _drag_line 在行间缝隙画一条线，
+        # 行本身保持原样（不空位、不高亮、不重排），视觉上只有"将要插入的位置"在动。
+
+        stripe = ctk.CTkFrame(row, width=5, height=40, fg_color="transparent", corner_radius=2)
+        stripe.pack(side="left", padx=(4, 0))
+
+        num = ctk.CTkLabel(row, text=f"{index + 1:02d}", font=f(11, "bold"),
+                           text_color=DIM, width=28)
+        num.pack(side="left", padx=(6, 4))
+
+        badge = ctk.CTkLabel(row, text=script_module.STEP_TYPES.get(kind, kind),
+                             font=f(10, "bold"), text_color=accent, fg_color=bg,
+                             corner_radius=5, width=52, height=20)
+        badge.pack(side="left", padx=(0, 8))
+
+        summary = ctk.CTkLabel(row, text=script_module.step_summary(step), font=f(11),
+                               text_color="#c6d3e6", anchor="w")
+        summary.pack(side="left", fill="x", expand=True)
+
+        result = ctk.CTkLabel(row, text="", font=f(10), text_color=DIM, width=96)
+        result.pack(side="left", padx=(4, 6))
+
+        item = {"frame": row, "summary": summary, "result": result, "num": num,
+                "badge": badge, "stripe": stripe, "thumb": None, "index": index,
+                "_thumb_key": "\0"}      # 与任何模板 key 都不同 → 首次一定去建缩略图
+        # 行会被复用、index 会变：按钮命令从 item["index"] 取当前下标，不能按创建时闭包写死
+        for text, command in (("✕", lambda it=item: self._delete_step(it["index"])),
+                              ("↓", lambda it=item: self._move_step(it["index"], 1)),
+                              ("↑", lambda it=item: self._move_step(it["index"], -1))):
+            ctk.CTkButton(row, text=text, width=24, height=24, corner_radius=6, font=f(10),
+                          fg_color="transparent", hover_color="#222c3a", text_color=DIM,
+                          command=command).pack(side="right", padx=1)
+
+        self._update_step_thumb(item, step)
+        return item
+
+    def _update_step_row(self, item: dict, index: int, step: dict):
+        """原地更新一行：序号 / 类型徽标 / 摘要 / 结果 / 找图缩略图。"""
+        kind = step.get("type", "")
+        accent, bg = self._STEP_BADGE_COLORS.get(kind, (MUTED, CARD))
+        item["index"] = index
+        item["num"].configure(text=f"{index + 1:02d}")
+        item["badge"].configure(text=script_module.STEP_TYPES.get(kind, kind),
+                                text_color=accent, fg_color=bg)
+        item["summary"].configure(text=script_module.step_summary(step))
+        item["result"].configure(text="", text_color=DIM)     # 老行为：刷新后结果列清空
+        self._update_step_thumb(item, step)
+
+    def _update_step_thumb(self, item: dict, step: dict):
+        """找图步骤的行内缩略图：模板没变就不碰控件；变了 / 不是找图步才建或删。
+
+        找图步骤直接显示模板缩略图：不用记文件名，一眼知道在找什么。
+        """
+        kind = step.get("type", "")
+        key = None
+        if kind == "find_pic":
+            tpls = [t for t in (step.get("templates") or []) if t]
+            key = tpls[0] if tpls else ""
+        if item.get("_thumb_key") == key:
+            return
+        old = item.get("thumb")
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+            item["thumb"] = None
+        item["_thumb_key"] = key
+        if key is None:
+            return
+        thumb = _thumb_image(_abs_template(key), 62, 34) if key else None
+        if thumb:
+            widget = ctk.CTkLabel(item["frame"], text="", image=thumb, fg_color="#0a0f16",
+                                  corner_radius=5, width=64, height=36)
+            widget.image = thumb
+        else:
+            widget = ctk.CTkLabel(item["frame"], text="缺图", font=f(9), text_color="#8a5560",
+                                  fg_color="#1a1218", corner_radius=5,
+                                  width=64, height=36)
+        widget.pack(side="left", padx=(0, 8), after=item["badge"])
+        item["thumb"] = widget
+        # 事件绑定由紧随其后的 _bind_step_row(item) 统一负责（会把 thumb 也一起绑上）
+
+    def _bind_step_row(self, item: dict):
         widgets = [item["frame"], item["summary"], item["num"], item["badge"], item["result"]]
         if item.get("thumb") is not None:
             widgets.append(item["thumb"])
         for widget in widgets:
-            widget.bind("<Button-1>", lambda e, i=index: self._on_step_press(e, i))
+            widget.bind("<Button-1>", lambda e, it=item: self._on_step_press(e, it["index"]))
             widget.bind("<B1-Motion>", self._on_step_motion)
             widget.bind("<ButtonRelease-1>", self._on_step_release)
             widget.bind("<Enter>", lambda _e, it=item: self._on_step_enter(it))

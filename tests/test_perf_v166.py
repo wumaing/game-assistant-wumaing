@@ -237,3 +237,85 @@ def test_canvas_roi_drag_moves_only_the_rectangle(tk_root):
     cv._on_release(types.SimpleNamespace(x=60, y=55))
     assert moved == [[132, 116, 332, 316]]
     holder.destroy()
+
+
+# ----------------------------------------------------------------------
+# P1-4 步骤列表增量刷新：复用行控件，只原地更新
+# ----------------------------------------------------------------------
+def _step_list_stub(tk_root, steps):
+    import types
+    import customtkinter as ctk
+    from app import App
+
+    holder = ctk.CTkFrame(tk_root)
+    holder.pack()
+    step_list = ctk.CTkScrollableFrame(holder)
+    step_list.pack(fill="both", expand=True)
+    step_empty = ctk.CTkLabel(step_list, text="空")
+    stub = types.SimpleNamespace(
+        step_list=step_list, step_empty=step_empty, step_rows=[], _hl_index=None,
+        selected_step=-1, script={"steps": list(steps)},
+        _STEP_BADGE_COLORS=App._STEP_BADGE_COLORS)
+    for name in ("_refresh_step_list", "_build_step_row", "_update_step_row",
+                 "_update_step_thumb", "_bind_step_row", "_highlight_step",
+                 "_set_step_row_state"):
+        setattr(stub, name, types.MethodType(getattr(App, name), stub))
+    stub.deleted = []
+    stub.moved = []
+    stub._delete_step = lambda i: stub.deleted.append(i)
+    stub._move_step = lambda i, d: stub.moved.append((i, d))
+    for cb in ("_on_step_press", "_on_step_motion", "_on_step_release",
+               "_on_step_enter", "_on_step_leave"):
+        setattr(stub, cb, lambda *a, **k: None)
+    return holder, stub
+
+
+def _row_buttons(frame):
+    import customtkinter as ctk
+    return [w for w in frame.winfo_children() if isinstance(w, ctk.CTkButton)]
+
+
+def test_refresh_step_list_reuses_row_widgets(tk_root):
+    holder, stub = _step_list_stub(tk_root, [
+        {"type": "click", "target": "last_match"},
+        {"type": "wait", "mode": "fixed", "ms": 500},
+        {"type": "click", "target": "coords", "x": 10, "y": 20},
+    ])
+    stub._refresh_step_list()
+    first = [r["frame"] for r in stub.step_rows]
+    assert [r["num"].cget("text") for r in stub.step_rows] == ["01", "02", "03"]
+    assert stub.step_rows[1]["badge"].cget("text") == "等待"
+
+    # 改内容再刷：行对象一个都没换（没有销毁重建），文字/徽标原地更新
+    stub.script["steps"][1] = {"type": "find_pic", "templates": []}
+    stub._refresh_step_list()
+    assert [r["frame"] for r in stub.step_rows] == first
+    assert stub.step_rows[1]["badge"].cget("text") == "找图"
+    assert stub.step_rows[1]["thumb"] is not None          # 找图步出现缩略图（缺图占位）
+    assert stub.step_rows[1]["summary"].cget("text").startswith("未选模板")
+
+    # 删掉一步：少的那一行销毁，前面的行原地接管新内容与新序号（行是按下标复用的）
+    stub.script["steps"].pop(0)
+    stub._refresh_step_list()
+    assert [r["frame"] for r in stub.step_rows] == first[:2]
+    assert [r["num"].cget("text") for r in stub.step_rows] == ["01", "02"]
+    assert [r["index"] for r in stub.step_rows] == [0, 1]
+    assert not first[2].winfo_exists()
+    assert stub.step_rows[0]["thumb"] is not None          # 第 01 步现在是找图 → 有缩略图
+    assert stub.step_rows[1]["thumb"] is None              # 第 02 步是点击 → 缩略图已移除
+
+    # 行被复用后，按钮命令必须按 item["index"] 的当前值走，不能用创建时的旧下标
+    buttons = _row_buttons(stub.step_rows[0]["frame"])
+    assert len(buttons) == 3
+    buttons[0]._command()                                  # ✕ → _delete_step(0)
+    buttons[1]._command()                                  # ↓ → _move_step(0, 1)
+    buttons[2]._command()                                  # ↑ → _move_step(0, -1)
+    assert stub.deleted == [0]
+    assert stub.moved == [(0, 1), (0, -1)]
+
+    # 清空步骤：行全部销毁，空提示回来
+    stub.script["steps"].clear()
+    stub._refresh_step_list()
+    assert stub.step_rows == []
+    assert stub.step_empty.winfo_manager() == "pack"
+    holder.destroy()
