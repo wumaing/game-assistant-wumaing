@@ -20,6 +20,7 @@ import ctypes
 import logging
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -1888,11 +1889,12 @@ class App(ctk.CTk):
         self.script_path_label = ctk.CTkLabel(self.script_path_row, text="尚未保存到本地",
                                               font=f(11), text_color=MUTED, anchor="w")
         self.script_path_label.pack(side="left", pady=6)
-        self.script_copy_btn = ctk.CTkButton(
-            self.script_path_row, text="复制完整路径", width=96, height=26, corner_radius=6,
+        # v1.6.6：按钮改为「打开目录」——用资源管理器打开脚本保存目录，已保存时顺带选中文件
+        self.script_open_dir_btn = ctk.CTkButton(
+            self.script_path_row, text="打开目录", width=96, height=26, corner_radius=6,
             font=f(11), fg_color=CARD, hover_color="#222c3a", text_color=MUTED,
-            border_width=1, border_color=LINE, command=self._copy_script_path)
-        self.script_copy_btn.pack(side="right", padx=(8, 8), pady=5)
+            border_width=1, border_color=LINE, command=self._open_script_dir)
+        self.script_open_dir_btn.pack(side="right", padx=(8, 8), pady=5)
 
         # ---------- 主体：左列表 / 右参数 ----------
         body = ctk.CTkFrame(page, fg_color="transparent")
@@ -2320,26 +2322,35 @@ class App(ctk.CTk):
             return
         path = self.script_path if (self.script_path and os.path.exists(self.script_path)) else ""
         self._script_path_full = path
+        # 「打开目录」始终可点：脚本还没保存时也能直接打开 scripts\ 目录
+        self.script_open_dir_btn.configure(state="normal")
         if not path:
             label.configure(text="尚未保存到本地", text_color=MUTED)
-            self.script_copy_btn.configure(state="disabled")
             return
         label.configure(text=script_module.elide_path(path), text_color=TEXT)
-        self.script_copy_btn.configure(state="normal")
 
-    def _copy_script_path(self):
+    def _open_script_dir(self):
+        """用系统资源管理器打开脚本保存目录；脚本已存在则顺带选中它。
+
+        路径取 self._script_path_full（_refresh_script_path 写入的真实保存文件）；
+        为空或文件已不在 → 打开 scripts\\ 目录并在日志里说明，不弹窗不静默失败。
+        """
         path = getattr(self, "_script_path_full", "") or ""
-        if not path:
-            self._log("尚未保存到本地，没有可复制的路径")
+        if path and os.path.isfile(path):
+            try:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            except Exception as exc:
+                self._log(f"打开目录失败：{exc}")
+                return
+            self._log(f"已打开脚本所在目录并选中：{os.path.basename(path)}")
             return
         try:
-            self.clipboard_clear()
-            self.clipboard_append(path)
-            self.update_idletasks()
+            folder = script_module.script_dir()
+            os.startfile(folder)
         except Exception as exc:
-            self._log(f"复制失败：{exc}")
+            self._log(f"打开目录失败：{exc}")
             return
-        self._log(f"已复制脚本路径：{path}")
+        self._log(f"脚本尚未保存到本地，已打开脚本目录：{folder}")
 
     # ------------------------------------------------------------------
     # 脚本：步骤列表
