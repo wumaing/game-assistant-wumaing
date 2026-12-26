@@ -1858,7 +1858,7 @@ class App(ctk.CTk):
         self.script_run_btn = ctk.CTkButton(
             bar2, text="▶  运行", width=96, height=32, corner_radius=8, font=f(12, "bold"),
             fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#04201a",
-            command=lambda: self._script_start(False))
+            command=self._on_run_btn_click)
         self.script_run_btn.pack(side="left", padx=(0, 6))
         self.script_step_btn = ctk.CTkButton(
             bar2, text="⏭  单步", width=80, height=32, corner_radius=8, font=f(12),
@@ -3623,6 +3623,18 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # 脚本：运行控制
     # ------------------------------------------------------------------
+    def _on_run_btn_click(self):
+        """「▶  运行」按钮：未运行则启动；运行中（文字变「运行中…」）再点即停。
+
+        停止直接复用 _script_stop()，与「■  停止」按钮、F8 热键走同一条停止链路：
+        runner.stop() 置停止位 → 后台线程结束 → ("done",) 回主线程 → _script_done() 复位。
+        运行中按钮保持可点（不禁用），停完之前再点只会重复请求停止，不会重复启动。
+        """
+        if self.runner and self.runner.is_alive():
+            self._script_stop()
+            return
+        self._script_start(False)
+
     def _script_toggle(self, source: str = ""):
         """图色脚本快捷启停：按一下开跑，再按一下停。热键和界面按钮都走这里。"""
         if self.runner and self.runner.is_alive():
