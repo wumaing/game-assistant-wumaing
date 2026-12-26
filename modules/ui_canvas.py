@@ -58,6 +58,9 @@ class ScreenCanvas(ctk.CTkFrame):
         self.scale = 1.0            # 显示比例 = display_w / shot_w
         self.marks: list[dict] = []
         self._photo = None          # 必须留引用，否则被 GC 掉图就白了
+        self._photo_shot = None     # 底图缓存对应的是哪张截图（同一张 + 同尺寸就不重建）
+        self._photo_size = None     # 底图缓存对应的显示尺寸 (dw, dh)
+        self._roi_items = []        # [(矩形 item id, 标签 item id 或 None, mark)]：拖动 ROI 时原地改坐标
         self._disp_size = (self.disp_w, int(self.disp_w * 0.5625))
         self._drag = None           # 拖动中的临时状态
         self._live_box = None       # 拖框过程中的临时矩形 id
@@ -92,17 +95,23 @@ class ScreenCanvas(ctk.CTkFrame):
     # ==================================================================
     # 对外接口
     # ==================================================================
-    def set_mode(self, mode: str, hint: str = ""):
-        """切交互模式：view / point / roi。hint 会显示在画布左上角。"""
+    def set_mode(self, mode: str, hint: str = "", redraw: bool = True):
+        """切交互模式：view / point / roi。hint 会显示在画布左上角。
+
+        redraw=False：只改状态不重绘，留给紧随其后的 set_marks() 一次画完
+        （_canvas_sync 以前 set_mode + set_marks 各全量重绘一遍，白做一遍）。
+        """
         self.mode = mode
         self.canvas.configure(cursor="crosshair" if mode in ("point", "roi") else "arrow")
         self._hint = hint
-        self.redraw()
+        if redraw:
+            self.redraw()
 
-    def set_marks(self, marks: list[dict] | None):
+    def set_marks(self, marks: list[dict] | None, redraw: bool = True):
         """marks 里每项：{"kind": "roi"/"point"/"text", ...}，见 _draw_marks。"""
         self.marks = list(marks or [])
-        self.redraw()
+        if redraw:
+            self.redraw()
 
     def refresh(self, quiet: bool = False):
         """重新抓一张当前窗口客户区。抓不到就保留旧图并提示。"""
@@ -132,14 +141,42 @@ class ScreenCanvas(ctk.CTkFrame):
     def _blank(self, text: str):
         c = self.canvas
         c.delete("all")
+        # 画布被清空 = 底图缓存作废，下次 redraw 重新建 PhotoImage
+        self._photo = None
+        self._photo_shot = None
+        self._photo_size = None
+        self._roi_items = []
         w = self.disp_w
         h = max(120, self._disp_size[1])
         c.configure(height=h)
         c.create_text(w // 2, h // 2, text=text, fill=DIM, font=(FONT, 11),
                       justify="center", width=w - 20)
+
+    def _ensure_base_photo(self, dw: int, dh: int, w: int, h: int) -> bool:
+        """底图 PhotoImage 缓存：同一张截图 + 同一显示尺寸就直接复用。
+
+        以前每次 redraw 都要 BGR→RGB + LANCZOS 缩放 + 新建 PhotoImage（~45ms），
+        而 set_mode / set_marks / 拖动都会触发 redraw。底图没变就不该重做（v1.6.6）。
+        """
+        if (self._photo is not None and self.shot is self._photo_shot
+                and self._photo_size == (dw, dh)):
+            return False
+        img = Image.fromarray(self.shot[:, :, ::-1])          # BGR → RGB
+        if (dw, dh) != (w, h):
+            img = img.resize((dw, dh), Image.LANCZOS)
+        self._photo = ImageTk.PhotoImage(img)
+        self._photo_shot = self.shot
+        self._photo_size = (dw, dh)
+        return True
+
     def redraw(self):
+        """重画画面。
+
+        底图（截图）只在换了截图或显示尺寸变了时才重建；
+        marks / 左下角提示这些叠加层每次都重画，但只删叠加上去的部分（tag="overlay"），
+        底图留着不动 —— 底图缓存命中时一次 redraw 只有几毫秒。
+        """
         c = self.canvas
-        c.delete("all")
         if self.shot is None:
             self._blank("点「刷新截图」抓一张当前窗口")
             return
@@ -156,12 +193,12 @@ class ScreenCanvas(ctk.CTkFrame):
         self._disp_size = (dw, dh)
         c.configure(width=dw, height=dh)
 
-        img = Image.fromarray(self.shot[:, :, ::-1])          # BGR → RGB
-        if (dw, dh) != (w, h):
-            img = img.resize((dw, dh), Image.LANCZOS)
-        self._photo = ImageTk.PhotoImage(img)
-        c.create_image(0, 0, anchor="nw", image=self._photo)
+        if self._ensure_base_photo(dw, dh, w, h):
+            c.delete("all")
+            c.create_image(0, 0, anchor="nw", image=self._photo, tags="base")
 
+        # 叠加层：marks + 左下角提示
+        c.delete("overlay")
         self.info.configure(text=f"{w}×{h} · 显示 {int(self.scale * 100)}%")
         self._draw_marks()
 
@@ -169,11 +206,12 @@ class ScreenCanvas(ctk.CTkFrame):
         if hint:
             # 提示放左下角：顶部要留给 ROI 框的"识别区域"标签，别打架
             c.create_text(8, self._disp_size[1] - 6, text=hint, anchor="sw",
-                          fill=ACCENT, font=(FONT, 10, "bold"))
+                          fill=ACCENT, font=(FONT, 10, "bold"), tags="overlay")
         self._paint_hover()
 
     def _draw_marks(self):
         c = self.canvas
+        self._roi_items = []
         for m in self.marks:
             kind = m.get("kind")
             color = m.get("color", ACCENT)
@@ -184,19 +222,24 @@ class ScreenCanvas(ctk.CTkFrame):
                     continue
                 x1, y1 = self._to_canvas(box[0], box[1])
                 x2, y2 = self._to_canvas(box[2], box[3])
-                c.create_rectangle(x1, y1, x2, y2, outline=color, width=2)
+                rect_id = c.create_rectangle(x1, y1, x2, y2, outline=color, width=2,
+                                             tags="overlay")
+                label_id = None
                 if label:
-                    c.create_text(x1 + 4, max(2, y1 - 9), text=label, anchor="w",
-                                  fill=color, font=(FONT, 9, "bold"))
+                    label_id = c.create_text(x1 + 4, max(2, y1 - 9), text=label, anchor="w",
+                                             fill=color, font=(FONT, 9, "bold"), tags="overlay")
+                # 留给拖动：移动已有 ROI 框时只要改这只矩形的坐标，不必整图重画
+                self._roi_items.append((rect_id, label_id, m))
             elif kind == "point":
                 xy = m.get("xy")
                 if not xy:
                     continue
                 x, y = self._to_canvas(xy[0], xy[1])
                 r = 11
-                c.create_line(x - r, y, x + r, y, fill=color, width=2)
-                c.create_line(x, y - r, x, y + r, fill=color, width=2)
-                c.create_oval(x - 3, y - 3, x + 3, y + 3, outline=color, fill=color)
+                c.create_line(x - r, y, x + r, y, fill=color, width=2, tags="overlay")
+                c.create_line(x, y - r, x, y + r, fill=color, width=2, tags="overlay")
+                c.create_oval(x - 3, y - 3, x + 3, y + 3, outline=color, fill=color,
+                              tags="overlay")
                 # 十字就够醒目了，不再写字：字会压住按钮本身的文字
             elif kind == "text":
                 xy = m.get("xy")
@@ -204,7 +247,7 @@ class ScreenCanvas(ctk.CTkFrame):
                     continue
                 x, y = self._to_canvas(xy[0], xy[1])
                 c.create_text(x, y, text=label, anchor="nw", fill=color,
-                              font=(FONT, 9))
+                              font=(FONT, 9), tags="overlay")
 
     # ==================================================================
     # 坐标换算
@@ -280,8 +323,26 @@ class ScreenCanvas(ctk.CTkFrame):
                 dx = 0
             if y1 + dy < 0 or y2 + dy > ch:
                 dy = 0
-            self._drag["mark"]["box"] = [x1 + dx, y1 + dy, x2 + dx, y2 + dy]
-            self.redraw()
+            mark = self._drag["mark"]
+            mark["box"] = [x1 + dx, y1 + dy, x2 + dx, y2 + dy]
+            self._update_moved_mark(mark)
+
+    def _update_moved_mark(self, mark: dict):
+        """拖动已有 ROI 框：只改那只矩形（和它的标签）的坐标，不整图重画。
+
+        以前每个 <B1-Motion> 都调 redraw()（底图重建 ~47ms/帧），拖动明显掉帧（v1.6.6）。
+        """
+        for rect_id, label_id, m in self._roi_items:
+            if m is mark:
+                box = mark.get("box") or []
+                if len(box) == 4:
+                    x1, y1 = self._to_canvas(box[0], box[1])
+                    x2, y2 = self._to_canvas(box[2], box[3])
+                    self.canvas.coords(rect_id, x1, y1, x2, y2)
+                    if label_id is not None:
+                        self.canvas.coords(label_id, x1 + 4, max(2, y1 - 9))
+                return
+        self.redraw()          # 找不到对应 item 就退回整图重画，保证不错位
 
     def _on_release(self, event):
         if self._drag is None:

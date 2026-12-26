@@ -1910,7 +1910,8 @@ class App(ctk.CTk):
             return
         steps = self.script.get("steps", [])
         if not (0 <= self.selected_step < len(steps)):
-            canvas.set_mode("view")
+            # redraw=False：下面 set_marks([]) 会统一重绘一次，别连着全量重画两遍
+            canvas.set_mode("view", redraw=False)
             canvas.set_marks([])
             return
 
@@ -1927,18 +1928,20 @@ class App(ctk.CTk):
             if target == "coords":
                 marks.append({"kind": "point", "xy": (step.get("x", 0), step.get("y", 0)),
                               "color": WARN})
-                canvas.set_mode("point", "在画面上点一下 = 改点击位置")
+                canvas.set_mode("point", "在画面上点一下 = 改点击位置", redraw=False)
             else:
-                canvas.set_mode("view", "点的是「上一步命中框」里的锚点，锚点/偏移在右边调")
+                canvas.set_mode("view", "点的是「上一步命中框」里的锚点，锚点/偏移在右边调",
+                                redraw=False)
         elif kind in ("find_pic", "find_color"):
-            canvas.set_mode("roi", "拖框圈识别区域")
+            canvas.set_mode("roi", "拖框圈识别区域", redraw=False)
         else:
-            canvas.set_mode("view")
+            canvas.set_mode("view", redraw=False)
 
         # 找图 / 找色：若画布已抓图，跑一次「同款匹配」用于标注，不改判定
         if kind in ("find_pic", "find_color") and canvas.shot is not None:
             marks.extend(self._preview_match_marks(step, canvas.shot))
 
+        # 上面 set_mode 都传了 redraw=False —— 这里是整次同步里唯一一次重绘（底图有缓存，只重画叠加层）
         canvas.set_marks(marks)
 
     def _preview_match_marks(self, step: dict, shot) -> list:

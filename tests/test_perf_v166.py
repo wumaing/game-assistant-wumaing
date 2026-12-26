@@ -132,3 +132,66 @@ def test_highlight_only_touches_old_and_new_row():
 def test_highlight_state_reset_when_rows_rebuilt():
     """行重建后所有行都是默认态，_hl_index 必须归零，否则会漏亮新行。"""
     assert "self._hl_index = None" in APP_SRC
+
+
+# ----------------------------------------------------------------------
+# P1-2 画布：底图缓存 + 叠加层分层 + 拖 ROI 只改矩形坐标
+# ----------------------------------------------------------------------
+def _canvas_fixture(tk_root):
+    import customtkinter as ctk
+    import numpy as np
+    from modules.ui_canvas import ScreenCanvas
+
+    holder = ctk.CTkFrame(tk_root)
+    holder.pack()
+    cv = ScreenCanvas(holder, width=300, max_height=200)      # 默认 view 模式
+    cv.pack()
+    cv.shot = np.zeros((540, 960, 3), dtype=np.uint8)
+    cv.redraw()
+    tk_root.update_idletasks()
+    return holder, cv
+
+
+def test_canvas_reuses_base_photo_across_marks_and_mode(tk_root):
+    holder, cv = _canvas_fixture(tk_root)
+    photo1 = cv._photo
+    base_items = cv.canvas.find_withtag("base")
+    assert len(base_items) == 1
+
+    cv.set_marks([{"kind": "roi", "box": [10, 10, 100, 100],
+                   "color": "#2fd6b0", "label": "识别区域"}])
+    assert cv._photo is photo1                       # 底图没被重建
+    cv.set_mode("roi", "拖框圈识别区域")
+    assert cv._photo is photo1
+    cv.set_marks([{"kind": "point", "xy": (100, 100), "color": "#ffb020"}])
+    assert cv._photo is photo1
+    assert cv.canvas.find_withtag("base") == base_items
+    cv.set_marks([])
+    assert cv._photo is photo1
+
+    # 换了新截图才重建底图
+    cv.shot = cv.shot.copy()
+    cv.redraw()
+    assert cv._photo is not photo1
+    holder.destroy()
+
+
+def test_canvas_roi_drag_moves_only_the_rectangle(tk_root):
+    import types
+    holder, cv = _canvas_fixture(tk_root)
+    moved = []
+    cv.on_roi_moved = lambda box: moved.append(list(box))
+    cv.set_marks([{"kind": "roi", "box": [100, 100, 300, 300],
+                   "color": "#2fd6b0", "label": "识别区域"}])
+    photo1 = cv._photo
+    rect_id = cv.canvas.find_withtag("overlay")[0]   # 第一个叠加 item 就是 ROI 矩形
+
+    cv._on_press(types.SimpleNamespace(x=50, y=50))    # 按在框内（view 模式拖已有框）
+    cv._on_drag(types.SimpleNamespace(x=60, y=55))
+    assert cv._photo is photo1                         # 拖动过程中底图不重建
+    assert cv._drag["mark"]["box"] == [132, 116, 332, 316]
+    x1, y1, x2, y2 = cv.canvas.coords(rect_id)
+    assert abs(x1 - 132 * 0.3125) < 0.01 and abs(y2 - 316 * 0.3125) < 0.01
+    cv._on_release(types.SimpleNamespace(x=60, y=55))
+    assert moved == [[132, 116, 332, 316]]
+    holder.destroy()
